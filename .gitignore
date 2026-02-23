@@ -1,0 +1,14 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+.venv/
+
+# Outputs
+output.md
+
+# OS
+.DS_Store
+Thumbs.db
