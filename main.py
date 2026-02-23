@@ -21,6 +21,7 @@ class Node:
 class TreeBuilder(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
+        # Build a minimal DOM tree with a manual stack.
         self.root = Node("document")
         self.stack: List[Node] = [self.root]
 
@@ -112,6 +113,7 @@ BLOCK_TAGS = {
 
 def read_text(path: str) -> str:
     data = open(path, "rb").read()
+    # Best-effort decode for UTF-8 or common Chinese encodings.
     for enc in ("utf-8", "gb18030", "gbk"):
         try:
             return data.decode(enc)
@@ -125,6 +127,7 @@ def is_unwanted(node: Node) -> bool:
         return True
     if node.tag in {"nav", "footer", "aside"}:
         return True
+    # Heuristic: filter nodes by common id/class/role keywords.
     attrs_text = " ".join(
         [
             node.attrs.get("id", ""),
@@ -140,6 +143,7 @@ def is_unwanted(node: Node) -> bool:
 
 
 def prune_unwanted(node: Node) -> None:
+    # Drop unwanted nodes and empty containers recursively.
     kept: List[Node] = []
     for child in node.children:
         if child.tag != "#text" and is_unwanted(child):
@@ -194,6 +198,7 @@ def choose_main(node: Node) -> Node:
     collect(node)
     if not candidates:
         return node
+    # Prefer large text blocks with low link density.
     best = candidates[0]
     best_score = -1.0
     for c in candidates:
@@ -219,6 +224,7 @@ def inline_code(text: str) -> str:
 
 
 def render_inline(node: Node) -> str:
+    # Render inline content for paragraphs, list items, etc.
     if node.tag == "#text":
         return node.text
     if node.tag == "br":
@@ -252,6 +258,7 @@ def img_placeholder(node: Node) -> str:
 
 
 def render_list(node: Node, ordered: bool, indent: int = 0) -> str:
+    # Flat list rendering (no nested list handling).
     lines: List[str] = []
     index = 1
     for child in node.children:
@@ -269,6 +276,7 @@ def render_list(node: Node, ordered: bool, indent: int = 0) -> str:
 
 
 def render_table(node: Node) -> str:
+    # Convert table rows to a simple Markdown table.
     rows: List[List[str]] = []
 
     def extract_row(tr: Node) -> None:
@@ -314,6 +322,7 @@ def render_blocks(node: Node) -> str:
 
 
 def render_block(node: Node) -> str:
+    # Render block-level elements into Markdown.
     if node.tag == "#text":
         return ""
     if node.tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
@@ -353,8 +362,10 @@ def html_to_markdown(html: str) -> str:
     parser.feed(html)
     parser.close()
     root = parser.root
+    # Remove unwanted sections before extracting main content.
     prune_unwanted(root)
     body = find_first(root, "body") or root
+    # Choose the most likely main content container.
     main_node = find_first(body, "article") or find_first(body, "main") or choose_main(body)
     markdown = render_block(main_node)
     return markdown.strip() + "\n"
