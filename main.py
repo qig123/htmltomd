@@ -152,7 +152,12 @@ def prune_unwanted(node: Node) -> None:
             continue
         if child.tag != "#text":
             prune_unwanted(child)
-            if child.tag != "#text" and not child.children and not child.text.strip():
+            if (
+                child.tag != "#text"
+                and child.tag not in {"img", "br"}
+                and not child.children
+                and not child.text.strip()
+            ):
                 continue
         kept.append(child)
     node.children = kept
