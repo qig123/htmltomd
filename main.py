@@ -61,7 +61,7 @@ REMOVE_TAGS = {
     "canvas",
 }
 
-MAIN_XPATH = ""
+MAIN_XPATH = "/html/body/main/div/div[1]/div[1]/div/div[2]/div[1]/div/div[3]"
 
 REMOVE_KEYWORDS = {
     "nav",
@@ -564,8 +564,6 @@ def html_to_markdown(html: str) -> str:
     parser.feed(html)
     parser.close()
     root = parser.root
-    # Remove unwanted sections before extracting main content.
-    prune_unwanted(root)
     body = find_first(root, "body") or root
     # Prefer explicit XPath if provided; otherwise choose the most likely main content container.
     main_node = find_by_xpath(root, MAIN_XPATH) if MAIN_XPATH else None
