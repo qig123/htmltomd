@@ -85,6 +85,23 @@ REMOVE_KEYWORDS = {
     "sidebar",
     "social",
     "share",
+    "reward",
+    "thumb",
+    "thumbs",
+    "collection",
+    "qrcode",
+    "wechat",
+    "wxpay",
+    "gongzhonghao",
+    "right_content",
+    "rightbox",
+    "positionsticky",
+    "toc",
+    "tocbot",
+    "thread_ad",
+    "avatar_box",
+    "follow_btn",
+    "username_box",
 }
 
 BLOCK_TAGS = {
@@ -129,6 +146,10 @@ def is_unwanted(node: Node) -> bool:
         return True
     if node.tag in {"nav", "footer", "aside"}:
         return True
+    if node.tag == "img":
+        src = node.attrs.get("src", "").lower()
+        if any(k in src for k in ("qrcode", "gongzhonghao", "dashang")):
+            return True
     # Heuristic: filter nodes by common id/class/role keywords.
     attrs_text = " ".join(
         [
@@ -564,6 +585,8 @@ def html_to_markdown(html: str) -> str:
     parser.feed(html)
     parser.close()
     root = parser.root
+    # Remove unwanted sections before extracting main content.
+    prune_unwanted(root)
     body = find_first(root, "body") or root
     # Prefer explicit XPath if provided; otherwise choose the most likely main content container.
     main_node = find_by_xpath(root, MAIN_XPATH) if MAIN_XPATH else None
