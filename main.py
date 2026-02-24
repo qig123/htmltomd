@@ -61,6 +61,8 @@ REMOVE_TAGS = {
     "canvas",
 }
 
+MAIN_XPATH = ""
+
 REMOVE_KEYWORDS = {
     "nav",
     "navbar",
@@ -168,6 +170,57 @@ def find_first(node: Node, tag: str) -> Optional[Node]:
     return None
 
 
+def _parse_xpath_segment(segment: str) -> Tuple[str, Optional[int]]:
+    if not segment:
+        return ("", None)
+    if "[" in segment and segment.endswith("]"):
+        tag, rest = segment.split("[", 1)
+        idx_text = rest[:-1]
+        try:
+            return (tag, int(idx_text))
+        except ValueError:
+            return (tag, None)
+    return (segment, None)
+
+
+def _nth_child(parent: Node, tag: str, index: Optional[int]) -> Optional[Node]:
+    matches = [c for c in parent.children if c.tag == tag]
+    if not matches:
+        return None
+    if index is None:
+        return matches[0]
+    if 1 <= index <= len(matches):
+        return matches[index - 1]
+    return None
+
+
+def find_by_xpath(root: Node, xpath: str) -> Optional[Node]:
+    # Minimal absolute XPath support: /tag/tag[index]/tag...
+    if not xpath:
+        return None
+    path = xpath.strip()
+    if path.startswith("/"):
+        path = path[1:]
+    if not path:
+        return None
+    segments = [s for s in path.split("/") if s]
+    current = root
+    for i, seg in enumerate(segments):
+        tag, idx = _parse_xpath_segment(seg)
+        if not tag:
+            return None
+        # Allow the first segment to match the root's direct child.
+        if i == 0 and current.tag == tag:
+            continue
+        next_node = _nth_child(current, tag, idx)
+        if next_node is None:
+            return None
+        current = next_node
+    return current
+
+
+
+
 def text_len(node: Node, inside_link: bool = False) -> Tuple[int, int]:
     if node.tag == "#text":
         t = " ".join(node.text.split())
@@ -238,9 +291,100 @@ def render_inline(node: Node) -> str:
         text = normalize_ws("".join(render_inline(c) for c in node.children))
         href = node.attrs.get("href", "").strip()
         if href:
-            return f"[{text or href}]({href})"
+            lower = href.lower()
+            if lower.startswith(("http://", "https://", "mailto:", "tel:")):
+                return f"[{text or href}]({href})"
+            return text or href
         return text
     return "".join(render_inline(c) for c in node.children)
+
+
+def _class_tokens(node: Node) -> List[str]:
+    return [t for t in node.attrs.get("class", "").split() if t]
+
+
+def _text_content_preserve(node: Node) -> str:
+    if node.tag == "#text":
+        return node.text.replace("\xa0", " ")
+    if node.tag == "br":
+        return "\n"
+    return "".join(_text_content_preserve(c) for c in node.children)
+
+
+def is_syntaxhighlighter_table(node: Node) -> bool:
+    if node.tag != "table":
+        return False
+    if "syntaxhighlighter" in _class_tokens(node):
+        return True
+    return _find_code_container_in_table(node) is not None
+
+
+def _find_code_container_in_table(node: Node) -> Optional[Node]:
+    # Look for td.code > div.container
+    for child in node.children:
+        if child.tag == "#text":
+            continue
+        if child.tag in {"tbody", "tr"}:
+            found = _find_code_container_in_table(child)
+            if found:
+                return found
+        if child.tag == "td" and "code" in _class_tokens(child):
+            for c in child.children:
+                if c.tag == "div" and "container" in _class_tokens(c):
+                    return c
+            found = find_first(child, "div")
+            if found and "container" in _class_tokens(found):
+                return found
+        # Fallback: any div.container with div.line children
+        if child.tag == "div" and "container" in _class_tokens(child):
+            if is_code_line_container(child):
+                return child
+            found = find_first(child, "div")
+            if found and is_code_line_container(found):
+                return found
+    return None
+
+
+def render_syntaxhighlighter_table(node: Node) -> Optional[str]:
+    container = _find_code_container_in_table(node)
+    if container is None:
+        return None
+    lines: List[str] = []
+    for child in container.children:
+        if child.tag != "div" or "line" not in _class_tokens(child):
+            continue
+        line_text = _text_content_preserve(child)
+        if line_text.strip() == "" and line_text:
+            lines.append("")
+        else:
+            lines.append(line_text)
+    return "\n".join(lines)
+
+
+def is_code_line_container(node: Node) -> bool:
+    if node.tag != "div":
+        return False
+    tokens = _class_tokens(node)
+    if "container" not in tokens:
+        return False
+    if not node.children:
+        return False
+    return all(
+        child.tag == "div" and "line" in _class_tokens(child) for child in node.children
+    )
+
+
+def render_code_lines(node: Node) -> str:
+    lines: List[str] = []
+    for child in node.children:
+        if child.tag != "div":
+            continue
+        line_text = _text_content_preserve(child)
+        if line_text.strip() == "" and line_text:
+            lines.append("")
+        elif line_text:
+            lines.append(line_text)
+    return "\n".join(lines)
 
 
 def text_content_raw(node: Node) -> str:
@@ -258,19 +402,62 @@ def img_placeholder(node: Node) -> str:
 
 
 def render_list(node: Node, ordered: bool, indent: int = 0) -> str:
-    # Flat list rendering (no nested list handling).
+    # Flat list rendering with block-aware list items.
     lines: List[str] = []
     index = 1
+    block_tags = {
+        "article",
+        "main",
+        "section",
+        "div",
+        "p",
+        "ul",
+        "ol",
+        "li",
+        "table",
+        "thead",
+        "tbody",
+        "tr",
+        "th",
+        "td",
+        "pre",
+        "code",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+    }
     for child in node.children:
         if child.tag != "li":
             continue
         prefix = f"{index}. " if ordered else "- "
-        item_text = normalize_ws(render_inline(child))
-        if not item_text:
-            index += 1
-            continue
-        line = (" " * indent) + prefix + item_text
-        lines.append(line)
+        inline_parts: List[Node] = []
+        block_parts: List[Node] = []
+        for c in child.children:
+            if c.tag == "#text":
+                inline_parts.append(c)
+            elif c.tag in block_tags:
+                block_parts.append(c)
+            else:
+                inline_parts.append(c)
+        inline_text = normalize_ws("".join(render_inline(c) for c in inline_parts))
+        item_lines: List[str] = []
+        if inline_text:
+            item_lines.append((" " * indent) + prefix + inline_text)
+        else:
+            item_lines.append((" " * indent) + prefix.rstrip())
+        for block in block_parts:
+            block_text = render_block(block).rstrip("\n")
+            if not block_text:
+                continue
+            for line in block_text.splitlines():
+                if line:
+                    item_lines.append((" " * indent) + "    " + line)
+                else:
+                    item_lines.append(" " * indent)
+        lines.append("\n".join(item_lines))
         index += 1
     return "\n".join(lines) + "\n\n" if lines else ""
 
@@ -301,6 +488,10 @@ def render_table(node: Node) -> str:
     walk(node)
     if not rows:
         return ""
+    # Skip reply/recommendation tables that leak into main content.
+    flat_text = " ".join(" ".join(r) for r in rows).lower()
+    if "最新回复" in flat_text or "回复" in flat_text and "楼" in flat_text:
+        return ""
     col_count = max(len(r) for r in rows)
     rows = [r + [""] * (col_count - len(r)) for r in rows]
     header = rows[0]
@@ -325,6 +516,9 @@ def render_block(node: Node) -> str:
     # Render block-level elements into Markdown.
     if node.tag == "#text":
         return ""
+    if node.tag == "table" and is_syntaxhighlighter_table(node):
+        text = render_syntaxhighlighter_table(node)
+        return "```\n" + text + "\n```\n\n" if text is not None else ""
     if node.tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
         level = int(node.tag[1])
         text = normalize_ws(render_inline(node))
@@ -344,6 +538,9 @@ def render_block(node: Node) -> str:
             text = text[1:]
         text = text.rstrip("\n")
         return "```\n" + text + "\n```\n\n"
+    if node.tag == "div" and is_code_line_container(node):
+        text = render_code_lines(node)
+        return "```\n" + text + "\n```\n\n" if text else ""
     if node.tag == "code":
         text = normalize_ws(text_content_raw(node))
         return inline_code(text) + "\n\n" if text else ""
@@ -365,8 +562,10 @@ def html_to_markdown(html: str) -> str:
     # Remove unwanted sections before extracting main content.
     prune_unwanted(root)
     body = find_first(root, "body") or root
-    # Choose the most likely main content container.
-    main_node = find_first(body, "article") or find_first(body, "main") or choose_main(body)
+    # Prefer explicit XPath if provided; otherwise choose the most likely main content container.
+    main_node = find_by_xpath(root, MAIN_XPATH) if MAIN_XPATH else None
+    if main_node is None:
+        main_node = find_first(body, "article") or find_first(body, "main") or choose_main(body)
     markdown = render_block(main_node)
     return markdown.strip() + "\n"
 
@@ -378,6 +577,10 @@ def main() -> None:
     markdown = html_to_markdown(html)
     with open(out, "w", encoding="utf-8") as f:
         f.write(markdown)
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
     sys.stdout.write(markdown)
 
 
